@@ -1,10 +1,10 @@
 {
-  "name": "Wordle",
-  "short_name": "Wordle",
+  "name": "Skyggefyret: Ekkoer fra Dybet",
+  "short_name": "Skyggefyret",
   "start_url": "./",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#0f1117",
-  "theme_color": "#0f1117",
-  "icons": [{ "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+  "background_color": "#0b1524",
+  "theme_color": "#101b2c",
+  "icons": [{ "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
 }
