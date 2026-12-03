@@ -1,320 +1,373 @@
 (() => {
-  const ROWS = 6, COLS = 5;
-  const $ = (s) => document.querySelector(s);
-  const VALID = new Set([...ANSWERS, ...GUESSES]);
-  const LS = { get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} } };
+  "use strict";
+  const KEY = "skyggefyret.save.v1";
+  const $ = (selector) => document.querySelector(selector);
+  const screen = $("#screen");
+  const status = $("#status");
+  let state;
+  let page = "title";
+  let combat = null;
+  let returnPage = "map";
+  let noticeTimer;
+  let lastTick = Date.now();
 
-  const settings = Object.assign({ hard: false, light: false, contrast: false, haptics: true }, LS.get("wordle.settings", {}));
-  const stats = Object.assign({ played: 0, won: 0, streak: 0, best: 0, dist: [0, 0, 0, 0, 0, 0] }, LS.get("wordle.stats", {}));
-  let used = LS.get("wordle.used", []);
-  let g; // current game: {answer, guesses, current, status}
-  let busy = false;
-  const presentationTimers = new Set();
+  const fresh = () => ({
+    version: 1, area: 0, unlocked: 0, clues: [], bosses: [], fragments: [], quests: {},
+    level: 1, xp: 0, points: 1, skills: [], equipment: "compass", ending: null,
+    seconds: 0, settings: { haptics: true }
+  });
+  const skills = {
+    light: { name: "Fyrvogter · Fyrlys", text: "Lysangreb, heling og bryder drømme. Koster 2 gnister." },
+    echo: { name: "Ekkojæger · Ekkohug", text: "Hurtigt ekkoangreb. Stærkere mod afslørede fjender. Koster 2 gnister." },
+    depth: { name: "Dybdebinder · Dybbånd", text: "Dybdeangreb, som svækker fjendens næste slag. Koster 2 gnister." }
+  };
+  const equipment = {
+    compass: { name: "Ekkopejleren", text: "Glimt afslører svagheder i længere tid." },
+    coat: { name: "Fyrvogterens frakke", text: "Reducerer skade fra alle angreb." },
+    blade: { name: "Ekkoklinge", text: "Almindelige angreb giver mere skade." }
+  };
 
-  const saveGame = () => LS.set("wordle.game", g);
-  const vibrate = (n) => { if (settings.haptics && navigator.vibrate) navigator.vibrate(n); };
-  function schedulePresentation(callback, delay, game = g) {
-    const timer = setTimeout(() => {
-      presentationTimers.delete(timer);
-      if (g === game) callback();
-    }, delay);
-    presentationTimers.add(timer);
-  }
-  function clearPresentation() {
-    presentationTimers.forEach(clearTimeout);
-    presentationTimers.clear();
-    busy = false;
-  }
-
-  function applyTheme() {
-    document.body.classList.toggle("light", settings.light);
-    document.body.classList.toggle("contrast", settings.contrast);
-    $('meta[name="theme-color"]').content = settings.light ? "#f5f6fa" : "#0f1117";
-  }
-
-  function pickAnswer() {
-    let pool = ANSWERS.filter((w) => !used.includes(w));
-    if (!pool.length) { used = []; pool = ANSWERS; }
-    const w = pool[Math.floor(Math.random() * pool.length)];
-    used.push(w); LS.set("wordle.used", used);
-    return w;
-  }
-
-  function newGame() {
-    clearPresentation();
-    $("#announcer").textContent = "";
-    g = { answer: pickAnswer(), guesses: [], current: "", status: "playing" };
-    saveGame(); buildBoard(); resetKeys(); busy = false;
-  }
-
-  function evaluate(guess, answer) {
-    const res = Array(COLS).fill("absent"), left = {};
-    for (let i = 0; i < COLS; i++) {
-      if (guess[i] === answer[i]) res[i] = "correct";
-      else left[answer[i]] = (left[answer[i]] || 0) + 1;
-    }
-    for (let i = 0; i < COLS; i++) {
-      if (res[i] !== "correct" && left[guess[i]] > 0) { res[i] = "present"; left[guess[i]]--; }
-    }
-    return res;
-  }
-
-  function buildBoard() {
-    const b = $("#board"); b.innerHTML = "";
-    for (let r = 0; r < ROWS; r++) {
-      const row = document.createElement("div"); row.className = "row"; row.setAttribute("role", "group"); row.setAttribute("aria-label", `Guess ${r + 1}`);
-      for (let c = 0; c < COLS; c++) { const t = document.createElement("div"); t.className = "tile"; t.setAttribute("role", "img"); t.setAttribute("aria-label", `${ord(c + 1)} letter, empty`); row.appendChild(t); }
-      b.appendChild(row);
-    }
-    g.guesses.forEach((w, r) => paintRow(r, w, evaluate(w, g.answer), false));
-    renderCurrent();
-    updateKeys();
-  }
-
-  const rowEl = (r) => $("#board").children[r];
-
-  function paintRow(r, word, res, animate) {
-    [...rowEl(r).children].forEach((t, i) => {
-      t.textContent = word[i];
-      t.classList.add("filled");
-      const state = res[i] === "correct" ? "correct" : res[i] === "present" ? "present elsewhere" : "not in the word";
-      t.setAttribute("aria-label", `${ord(i + 1)} letter ${word[i].toUpperCase()}, ${state}`);
-      if (animate) {
-        t.style.animationDelay = i * 300 + "ms"; t.classList.add("flip");
-        schedulePresentation(() => t.classList.add(res[i]), i * 300 + 250);
-      } else t.classList.add(res[i]);
-    });
-    if (animate) $("#announcer").textContent = `Guess ${r + 1}: ${[...word].map((letter, i) => `${ord(i + 1)} letter ${letter.toUpperCase()}, ${res[i] === "correct" ? "correct" : res[i] === "present" ? "present elsewhere" : "not in the word"}`).join("; ")}`;
-  }
-
-  function renderCurrent() {
-    if (g.status !== "playing") return;
-    const r = g.guesses.length;
-    [...rowEl(r).children].forEach((t, i) => {
-      const ch = g.current[i] || "";
-      t.textContent = ch;
-      t.classList.toggle("filled", !!ch);
-      t.setAttribute("aria-label", `${ord(i + 1)} letter${ch ? ` ${ch.toUpperCase()}` : ""}${ch ? "" : ", empty"}`);
-    });
-  }
-
-  function buildKeys() {
-    const kb = $("#keyboard");
-    ["qwertyuiop", "asdfghjkl", "+zxcvbnm-"].forEach((rw) => {
-      const row = document.createElement("div"); row.className = "krow";
-      [...rw].forEach((k) => {
-        const b = document.createElement("button");
-        b.className = "key"; b.dataset.key = k === "+" ? "enter" : k === "-" ? "back" : k;
-        b.type = "button";
-        if (k === "+") { b.textContent = "Enter"; b.classList.add("wide"); }
-        else if (k === "-") { b.innerHTML = "&#9003;"; b.classList.add("wide"); b.setAttribute("aria-label", "Backspace"); }
-        else b.textContent = k;
-        row.appendChild(b);
-      });
-      kb.appendChild(row);
-    });
-    kb.addEventListener("click", (e) => {
-      const b = e.target.closest(".key"); if (!b) return;
-      press(b.dataset.key);
-    });
-    kb.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" || e.key === " ") e.stopPropagation();
-    });
-  }
-
-  function resetKeys() { document.querySelectorAll(".key").forEach((k) => k.classList.remove("correct", "present", "absent")); }
-  function updateKeys() {
-    resetKeys();
-    const rank = { absent: 1, present: 2, correct: 3 }, best = {};
-    g.guesses.forEach((w) => evaluate(w, g.answer).forEach((s, i) => { if (!best[w[i]] || rank[s] > rank[best[w[i]]]) best[w[i]] = s; }));
-    for (const [l, s] of Object.entries(best)) document.querySelector(`.key[data-key="${l}"]`)?.classList.add(s);
-  }
-
-  function toast(msg) {
-    const t = document.createElement("div"); t.className = "toast"; t.textContent = msg;
-    $("#toast-area").prepend(t); setTimeout(() => t.remove(), 2000);
-  }
-
-  const ord = (n) => ["1st", "2nd", "3rd", "4th", "5th"][n - 1];
-  function hardViolation(word) {
-    const prev = g.guesses[g.guesses.length - 1]; if (!prev) return null;
-    const res = evaluate(prev, g.answer);
-    for (let i = 0; i < COLS; i++) if (res[i] === "correct" && word[i] !== prev[i]) return `${ord(i + 1)} letter must be ${prev[i].toUpperCase()}`;
-    const need = {};
-    res.forEach((s, i) => { if (s !== "absent") need[prev[i]] = (need[prev[i]] || 0) + 1; });
-    for (const [l, n] of Object.entries(need)) if ([...word].filter((c) => c === l).length < n) return `Guess must contain ${l.toUpperCase()}`;
-    return null;
-  }
-
-  function reject(msg) {
-    toast(msg); vibrate(80);
-    const row = rowEl(g.guesses.length); row.classList.remove("shake"); void row.offsetWidth; row.classList.add("shake");
-  }
-
-  function press(k) {
-    if (busy || g.status !== "playing") return;
-    if (k === "enter") return submit();
-    if (k === "back") { g.current = g.current.slice(0, -1); }
-    else if (/^[a-z]$/.test(k) && g.current.length < COLS) { g.current += k; vibrate(5); }
-    else return;
-    saveGame(); renderCurrent();
-  }
-
-  function submit() {
-    const w = g.current;
-    if (w.length < COLS) return reject("Not enough letters");
-    if (!VALID.has(w)) return reject("Not in word list");
-    if (settings.hard) { const v = hardViolation(w); if (v) return reject(v); }
-    const r = g.guesses.length, res = evaluate(w, g.answer);
-    g.guesses.push(w); g.current = "";
-    const won = w === g.answer, lost = !won && g.guesses.length === ROWS;
-    if (won || lost) {
-      g.status = won ? "won" : "lost";
-      recordResult(won, r + 1);
-    }
-    saveGame();
-    busy = true;
-    paintRow(r, w, res, true);
-    const game = g;
-    schedulePresentation(() => {
-      updateKeys();
-      if (won) {
-        [...rowEl(r).children].forEach((t, i) => { t.style.animationDelay = i * 100 + "ms"; t.classList.remove("flip"); t.classList.add("bounce"); });
-        toast(["Genius!", "Magnificent!", "Impressive!", "Splendid!", "Great!", "Phew!"][r]);
-        vibrate([30, 40, 30]);
-      } else if (lost) toast(g.answer.toUpperCase());
-      busy = false;
-      if (won || lost) schedulePresentation(showResult, won ? 1500 : 1200, game);
-    }, COLS * 300 + 300);
-  }
-
-  function recordResult(won, n) {
-    stats.played++;
-    if (won) { stats.won++; stats.streak++; stats.best = Math.max(stats.best, stats.streak); stats.dist[n - 1]++; }
-    else stats.streak = 0;
-    LS.set("wordle.stats", stats);
-  }
-
-  const modal = $("#modal"), body = $("#modal-body"), app = $("#app");
-  let returnFocus = null;
-  function open(html) {
-    returnFocus = document.activeElement;
-    body.innerHTML = html; modal.classList.remove("hidden"); app.inert = true;
-    $("#modal-close").focus();
-  }
-  function close() {
-    modal.classList.add("hidden"); app.inert = false;
-    if (returnFocus?.isConnected) returnFocus.focus();
-  }
-  modal.addEventListener("pointerdown", (e) => { if (e.target === modal) close(); });
-  $("#modal-close").addEventListener("click", close);
-
-  const exTile = (l, s) => `<div class="tile filled ${s || ""}">${l}</div>`;
-  const exRow = (w, s) => `<div class="ex">${[...w].map((l, i) => exTile(l.toUpperCase(), s[i])).join("")}</div>`;
-
-  function showHelp() {
-    open(`<h2>How to play</h2>
-      <p>Guess the hidden word in 6 tries. Each guess must be a valid 5-letter word. After each guess, tile colors show how close you were.</p>
-      ${exRow("crane", ["correct", "", "", "", ""])}<p><b>C</b> is in the word and in the correct spot.</p>
-      ${exRow("pilot", ["", "present", "", "", ""])}<p><b>I</b> is in the word but in the wrong spot.</p>
-      ${exRow("vague", ["", "", "", "absent", ""])}<p><b>U</b> is not in the word.</p>
-      <p>Play as many games as you like — a new word is picked every time.</p>
-      <button class="btn" id="ok">Got it</button>`);
-    $("#ok").onclick = close;
-  }
-
-  function statsHtml() {
-    const max = Math.max(1, ...stats.dist);
-    const last = g.status === "won" ? g.guesses.length : -1;
-    return `<div class="stats">
-        <div><b>${stats.played}</b><span>Played</span></div>
-        <div><b>${stats.played ? Math.round((stats.won / stats.played) * 100) : 0}</b><span>Win %</span></div>
-        <div><b>${stats.streak}</b><span>Streak</span></div>
-        <div><b>${stats.best}</b><span>Best</span></div></div>
-      <h3>Guess distribution</h3>
-      ${stats.dist.map((n, i) => `<div class="bar-row">${i + 1}<div class="bar ${last === i + 1 ? "hl" : ""}" style="width:${Math.max(8, (n / max) * 88)}%">${n}</div></div>`).join("")}`;
-  }
-
-  function shareText() {
-    const em = { correct: "🟩", present: "🟨", absent: "⬛" };
-    const grid = g.guesses.map((w) => evaluate(w, g.answer).map((s) => em[s]).join("")).join("\n");
-    return `Wordle ${g.status === "won" ? g.guesses.length : "X"}/6${settings.hard ? "*" : ""}\n\n${grid}`;
-  }
-
-  async function share() {
-    const text = shareText();
-    try {
-      if (navigator.share) await navigator.share({ text });
-      else { await navigator.clipboard.writeText(text); toast("Copied to clipboard"); }
-    } catch (e) { if (e.name !== "AbortError") toast("Couldn't share"); }
-  }
-
-  function showStats() {
-    const over = g.status !== "playing";
-    open(`<h2>${over ? (g.status === "won" ? "You won!" : "Better luck next time") : "Statistics"}</h2>
-      ${over ? `<div class="result"><div>The word was</div><div class="word">${g.answer}</div></div>` : ""}
-      ${statsHtml()}
-      ${over ? `<button class="btn" id="again">Play again</button><button class="btn alt" id="share">Share result</button>` : `<button class="btn alt" id="ok">Close</button>`}`);
-    if (over) { $("#again").onclick = () => { close(); newGame(); }; $("#share").onclick = share; }
-    else $("#ok").onclick = close;
-  }
-  const showResult = showStats;
-
-  function opt(id, title, sub, on) {
-    return `<div class="opt"><div>${title}<small>${sub}</small></div><button class="sw ${on ? "on" : ""}" id="${id}" role="switch" aria-checked="${on}" aria-label="${title}"></button></div>`;
-  }
-
-  function showSettings() {
-    open(`<h2>Settings</h2>
-      ${opt("s-hard", "Hard mode", "Revealed hints must be used in later guesses", settings.hard)}
-      ${opt("s-light", "Light theme", "Switch from dark to light", settings.light)}
-      ${opt("s-contrast", "High contrast", "Orange and blue instead of green and yellow", settings.contrast)}
-      ${opt("s-haptics", "Vibration", "Haptic feedback on supported phones", settings.haptics)}
-      <button class="btn alt" id="s-new">New game</button>
-      <button class="btn alt" id="s-reset">Reset statistics</button>`);
-    const bind = (id, key, guard) => $(id).onclick = (e) => {
-      if (guard && !guard()) return;
-      settings[key] = !settings[key]; LS.set("wordle.settings", settings); applyTheme();
-      e.currentTarget.classList.toggle("on", settings[key]);
-      e.currentTarget.setAttribute("aria-checked", settings[key]);
-    };
-    bind("#s-hard", "hard", () => { if (g.status === "playing" && g.guesses.length > 0) { toast("Hard mode can only change before your first guess"); return false; } return true; });
-    bind("#s-light", "light"); bind("#s-contrast", "contrast"); bind("#s-haptics", "haptics");
-    $("#s-new").onclick = () => { close(); newGame(); };
-    $("#s-reset").onclick = () => {
-      if (!confirm("Reset all statistics?")) return;
-      Object.assign(stats, { played: 0, won: 0, streak: 0, best: 0, dist: [0, 0, 0, 0, 0, 0] });
-      LS.set("wordle.stats", stats); toast("Statistics reset");
-    };
-  }
-
-  $("#btn-help").onclick = showHelp;
-  $("#btn-stats").onclick = showStats;
-  $("#btn-settings").onclick = showSettings;
-
-  document.addEventListener("keydown", (e) => {
-    if (!modal.classList.contains("hidden")) {
-      if (e.key === "Tab") {
-        const focusable = [...modal.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')];
-        const first = focusable[0], last = focusable[focusable.length - 1];
-        if (!first) e.preventDefault();
-        else if (e.shiftKey && (document.activeElement === first || !modal.contains(document.activeElement))) { e.preventDefault(); last.focus(); }
-        else if (!e.shiftKey && (document.activeElement === last || !modal.contains(document.activeElement))) { e.preventDefault(); first.focus(); }
+  function cleanSave(raw) {
+    if (!raw || typeof raw !== "object" || raw.version !== 1) return null;
+    const s = fresh();
+    const integer = (value, min, max, fallback) =>
+      Number.isInteger(value) && value >= min && value <= max ? value : fallback;
+    const ids = (value, valid) => Array.isArray(value) ? [...new Set(value.filter((id) => valid.includes(id)))] : [];
+    const areaIds = WORLD.map((area) => area.id);
+    const questIds = WORLD.flatMap((area) => area.quests.map((quest) => quest.id));
+    s.clues = ids(raw.clues, areaIds);
+    s.bosses = ids(raw.bosses, areaIds).filter((id) => s.clues.includes(id));
+    // Regions open in story order; ignore impossible unlocks in damaged saves.
+    while (s.unlocked < WORLD.length - 1 && s.bosses.includes(WORLD[s.unlocked].id)) s.unlocked++;
+    s.area = integer(raw.area, 0, s.unlocked, 0);
+    const reachable = areaIds.slice(0, s.unlocked + 1);
+    s.clues = s.clues.filter((id) => reachable.includes(id));
+    s.bosses = s.bosses.filter((id) => reachable.includes(id));
+    s.fragments = ids(raw.fragments, areaIds.slice(0, 4)).filter((id) => s.clues.includes(id));
+    if (raw.quests && typeof raw.quests === "object" && !Array.isArray(raw.quests)) {
+      for (const id of questIds) {
+        const area = WORLD.find((entry) => entry.quests.some((quest) => quest.id === id));
+        if (reachable.includes(area.id) && (raw.quests[id] === 0 || raw.quests[id] === 1)) s.quests[id] = raw.quests[id];
       }
+    }
+    s.level = integer(raw.level, 1, 50, 1);
+    s.xp = integer(raw.xp, 0, 100000, 0);
+    s.skills = ids(raw.skills, Object.keys(skills));
+    s.points = integer(raw.points, 0, 50, 0);
+    s.equipment = Object.hasOwn(equipment, raw.equipment) ? raw.equipment : "compass";
+    s.ending = s.bosses.includes("deep") && ["restart", "destroy", "pact"].includes(raw.ending) ? raw.ending : null;
+    s.seconds = integer(raw.seconds, 0, 100000000, 0);
+    s.settings.haptics = typeof raw.settings?.haptics === "boolean" ? raw.settings.haptics : true;
+    return s;
+  }
+
+  function load() {
+    try {
+      const saved = localStorage.getItem(KEY);
+      if (!saved) return null;
+      const parsed = cleanSave(JSON.parse(saved));
+      if (!parsed) toast("Gemningen kunne ikke læses. Start et nyt eventyr.");
+      return parsed;
+    } catch {
+      toast("Gemningen kunne ikke læses. Start et nyt eventyr.");
+      return null;
+    }
+  }
+
+  function tick() {
+    const now = Date.now();
+    if (state && page !== "title" && !document.hidden) {
+      state.seconds += Math.max(0, Math.min(60, Math.floor((now - lastTick) / 1000)));
+    }
+    lastTick = now;
+  }
+  function save() {
+    if (!state) return false;
+    tick();
+    try {
+      localStorage.setItem(KEY, JSON.stringify(state));
+      return true;
+    } catch {
+      toast("Kunne ikke gemme lokalt. Kontrollér browserens lagerplads.");
+      return false;
+    }
+  }
+  function toast(message) {
+    $("#notice").textContent = message;
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => { $("#notice").textContent = ""; }, 4000);
+  }
+  function button(label, action, extra = "", style = "secondary") {
+    return `<button type="button" class="button ${style}" data-action="${action}">${label}${extra ? `<small>${extra}</small>` : ""}</button>`;
+  }
+  const area = () => WORLD[state.area];
+  const has = (list, id) => list.includes(id);
+  const completed = () => Object.keys(state.quests).length;
+  const trust = () => WORLD.flatMap((entry) => entry.quests).reduce((sum, quest) => {
+    const choice = state.quests[quest.id];
+    return sum + (quest.choices[choice]?.trust || 0);
+  }, 0);
+  const maxHealth = () => 55 + state.level * 5;
+  const needed = () => 35 + (state.level - 1) * 15;
+  const pactReady = () => completed() >= 8 && trust() >= 5 && state.fragments.length >= 4;
+
+  function reward(amount) {
+    state.xp += amount;
+    let leveled = false;
+    while (state.xp >= needed() && state.level < 50) {
+      state.xp -= needed();
+      state.level++;
+      state.points++;
+      leveled = true;
+    }
+    if (leveled) toast("Nyt niveau! Fordel et evnepoint i menuen.");
+  }
+  function title() {
+    const saved = !!state;
+    screen.innerHTML = `<section class="screen">
+      <div class="hero"><span class="lighthouse">♜</span><span class="eyebrow">EKKOER FRA DYBET</span>
+      <h2>Et hav fuld af glemte historier</h2><p>Et fyr er slukket. En ung korttegner og en meget dramatisk havånd må finde vejen hjem.</p></div>
+      <div class="card"><p>Et fortællende, turbaseret eventyr om minder, fællesskab og prisen for tryghed.</p>
+      <div class="stack">${saved ? button("Fortsæt eventyret", "continue", "Din lokale gemning", "primary") : ""}
+      ${button(saved ? "Begynd forfra" : "Begynd eventyret", "new", saved ? "Overskriver din gemning efter bekræftelse" : "Spilles bedst i stående format", saved ? "secondary" : "primary")}</div></div></section>`;
+  }
+  function renderStatus() {
+    status.innerHTML = state && page !== "title"
+      ? `<span>✦ Niveau ${state.level}</span><span>◈ ${state.fragments.length}/4 minder</span><span>♡ ${completed()} historier</span><span>⚑ ${area().name}</span>` : "";
+  }
+  function map() {
+    const a = area(), clue = has(state.clues, a.id), defeated = has(state.bosses, a.id);
+    const questButtons = a.quests.map((quest, index) => {
+      const done = Object.hasOwn(state.quests, quest.id);
+      return button(`${done ? "✓ " : "◇ "}${quest.title}`, `quest:${index}`, done ? "Afsluttet" : quest.person);
+    }).join("");
+    screen.innerHTML = `<section class="screen">
+      <div class="hero ${a.className}"><span class="lighthouse">${a.icon}</span><span class="eyebrow">OMRÅDE ${state.area + 1} / ${WORLD.length}</span><h2>${a.name}</h2><p>${a.intro}</p></div>
+      <div class="map"><span class="label">STEDER OG SPOR</span><div class="grid">
+      ${button(clue ? "✓ " + a.clueTitle : "✦ " + a.clueTitle, "clue", clue ? "Læs sporet igen" : "Undersøg historiens spor")}
+      ${state.area < 4 ? button(has(state.fragments, a.id) ? "✓ Skjult minde" : "◈ Brug Ekkopejleren", "compass", clue ? "Undersøg skjulte spor" : "Find først et spor") : ""}
+      ${clue && !defeated ? button("⚔ " + a.boss.name, "fight", "Konfrontér områdets vogter", "main-node") : ""}
+      ${defeated && state.area < 4 ? button("⛵ Rejs videre", "travel", "Se kortet over øerne", "main-node") : ""}
+      ${defeated && state.area === 4 ? button("✧ Fyrenes fremtid", "endings", "Træf dit valg", "main-node") : ""}
+      </div></div>
+      ${a.quests.length ? `<div class="card"><span class="label">MENNESKER OG MINDER</span><p>Deres historier er valgfrie, men dine valg får betydning.</p><div class="stack">${questButtons}</div></div>` : ""}
+      <div class="stack">${button("Økort", "travel", "Besøg tidligere øer")}${button("Åbn dagbog og udstyr", "menu", "Evner, historier og indstillinger")}</div>
+      </section>`;
+  }
+  function showText(titleText, text, nextAction = "map", nextLabel = "Tilbage") {
+    screen.innerHTML = `<section class="screen"><div class="hero ${area().className}"><span class="eyebrow">${area().name}</span><h2>${titleText}</h2></div>
+      <div class="card"><p class="quote">${text}</p><div class="stack">${button(nextLabel, nextAction, "", "primary")}</div></div></section>`;
+  }
+  function questPage(index) {
+    const quest = area().quests[index];
+    if (!quest) return map();
+    const choice = state.quests[quest.id];
+    screen.innerHTML = `<section class="screen"><div class="hero ${area().className}"><span class="eyebrow">${quest.person}</span><h2>${quest.title}</h2></div>
+      <div class="card"><p class="quote">${quest.text}</p>${choice === undefined
+      ? `<p>Hvad vælger Lio?</p><div class="stack">${quest.choices.map((option, i) => button(option.label, `choose:${index}:${i}`)).join("")}${button("Tænk over det", "map")}</div>`
+      : `<hr class="divider"><p>${quest.choices[choice].result}</p><div class="stack">${button("Tilbage", "map", "", "primary")}</div>`}</div></section>`;
+  }
+  function travel() {
+    screen.innerHTML = `<section class="screen"><div class="hero deep"><span class="eyebrow">NATTESKÆRENE</span><h2>Økortet</h2><p>Fyrene viser vej gennem havets lys. Nye steder åbnes, når et fyr er stabiliseret.</p></div>
+      <div class="stack">${WORLD.map((a, i) => i <= state.unlocked
+      ? button(`${a.icon} ${a.name}${i === state.area ? " · Her er du" : ""}`, `go:${i}`, has(state.bosses, a.id) ? "Fyret er stabiliseret" : "Klar til udforskning")
+      : `<button class="button" disabled>🔒 Ukendt rejsemål<small>Følg fyrvogterens spor</small></button>`).join("")}
+      ${button("Tilbage", "map")}</div></section>`;
+  }
+  function menu() {
+    const mins = Math.floor(state.seconds / 60);
+    const learned = Object.keys(skills).map((id) => has(state.skills, id)
+      ? `<div class="card"><strong>✓ ${skills[id].name}</strong><p>${skills[id].text}</p></div>`
+      : button(skills[id].name, `learn:${id}`, state.points ? skills[id].text : "Kræver et evnepoint")).join("");
+    screen.innerHTML = `<section class="screen"><div class="hero"><span class="eyebrow">LIOS DAGBOG</span><h2>Rejsen indtil nu</h2><p>Niveau ${state.level} · ${state.xp}/${needed()} erfaring · ${state.points} evnepoint · ${Math.floor(mins / 60)}t ${mins % 60}m</p></div>
+      <div class="card"><h3>Evner</h3><p>Vælg frit mellem retningerne. Du får point ved at stige i niveau.</p><div class="stack">${learned}</div></div>
+      <div class="card"><h3>Udstyr</h3><p>Vælg én genstand. Alle tre er tilgængelige fra begyndelsen.</p><div class="stack">${Object.keys(equipment).map((id) => button(`${state.equipment === id ? "✓ " : ""}${equipment[id].name}`, `equip:${id}`, equipment[id].text)).join("")}</div></div>
+      <div class="card"><h3>Historier og valg</h3><p>${completed()} af 12 sidehistorier afsluttet · ${trust()} tillidsfulde valg · ${state.fragments.length} af 4 skjulte minder.</p><p>En ny pagt kræver mindst 8 afsluttede historier, 5 tillidsfulde valg og alle 4 skjulte minder. Ingen kampe skal gentages for at opnå den.</p></div>
+      <div class="stack">${button("Gem nu", "save")}${button(`Vibration: ${state.settings.haptics ? "til" : "fra"}`, "haptics")}${button("Tilbage", "back", "", "primary")}</div></section>`;
+  }
+
+  function startCombat() {
+    const boss = area().boss;
+    combat = { hp: boss.hp, max: boss.hp, player: maxHealth(), energy: 3, turn: 0, exposed: 0, weakened: 0, log: boss.description };
+    page = "combat";
+    render();
+  }
+  function intent() {
+    const c = combat, boss = area().boss;
+    const heavy = c.turn % 3 === 1;
+    const phase = c.hp <= c.max / 2;
+    return heavy ? (phase ? "Forbereder et desperat, kraftigt angreb" : "Forbereder et kraftigt angreb")
+      : boss.pattern === "garden" && c.turn % 3 === 2 ? "Dyrker en helende drømmeblomst" : "Forbereder et almindeligt angreb";
+  }
+  function battle() {
+    const c = combat, boss = area().boss;
+    const phase = c.hp <= c.max / 2;
+    const skillButtons = Object.keys(skills).filter((id) => has(state.skills, id)).map((id) => button(skills[id].name.split(" · ")[1], `attack:${id}`, c.energy >= 2 ? "2 gnister" : "Mangler gnister")).join("");
+    screen.innerHTML = `<section class="screen"><div class="hero battle"><span class="eyebrow">KAMP · ${phase ? "FASE 2" : "FASE 1"}</span><h2>${boss.name}</h2><p>${intent()}.</p></div>
+      <div class="card"><strong>${boss.name} · ${Math.max(0, c.hp)}/${c.max}</strong><div class="bar enemy"><i style="width:${Math.max(0, c.hp / c.max * 100)}%"></i></div>
+      <strong>Lio · ${Math.max(0, c.player)}/${maxHealth()}</strong><div class="bar"><i style="width:${Math.max(0, c.player / maxHealth() * 100)}%"></i></div>
+      <div class="compact">Gnister: ${c.energy}/5 · ${c.exposed ? "Svaghed afsløret" : "Svaghed skjult"}${c.weakened ? " · Fjenden er svækket" : ""}</div>
+      <p class="combat-log" role="status">${c.log}</p>
+      <div class="grid">${button("Angrib", "attack:normal", "Giver 1 gnist")}${button("Forsvar", "attack:guard", "Halv skade, 1 gnist")}${button("Glimt", "attack:glimt", "Afslører svagheden")}${skillButtons}</div>
+      <p class="compact">Hold øje med fjendens hensigt. Glimt afslører svagheden, og det rigtige element gør ekstra skade. Gnister gendannes ved angreb og forsvar.</p></div></section>`;
+  }
+  function attack(kind) {
+    const c = combat, boss = area().boss;
+    if (!c || !["normal", "guard", "glimt", ...state.skills].includes(kind)) return;
+    if (skills[kind] && c.energy < 2) { toast("Du mangler gnister."); return; }
+    let damage = 0, guard = false, log = "";
+    if (kind === "normal") {
+      damage = 9 + state.level + (state.equipment === "blade" ? 4 : 0);
+      c.energy = Math.min(5, c.energy + 1);
+      log = `Lio angriber for ${damage}.`;
+    } else if (kind === "guard") {
+      guard = true; c.energy = Math.min(5, c.energy + 1);
+      c.player = Math.min(maxHealth(), c.player + 10);
+      log = "Lio parerer og genvinder op til 10 helbred.";
+    } else if (kind === "glimt") {
+      c.exposed = state.equipment === "compass" ? 3 : 2;
+      log = `Glimt afslører svagheden: ${skills[boss.weak].name.split(" · ")[1]}!`;
+    } else {
+      c.energy -= 2;
+      damage = 13 + state.level * 2;
+      if (c.exposed && kind === boss.weak) damage += 12;
+      if (kind === "echo" && c.exposed) damage += 5;
+      if (kind === "light") c.player = Math.min(maxHealth(), c.player + 7);
+      if (kind === "depth") c.weakened = 1;
+      log = `${skills[kind].name.split(" · ")[1]} rammer for ${damage}${c.exposed && kind === boss.weak ? " · svaghed!" : "."}`;
+    }
+    c.hp -= damage;
+    if (c.hp <= 0) {
+      const id = area().id;
+      if (!has(state.bosses, id)) {
+        state.bosses.push(id);
+        state.unlocked = Math.max(state.unlocked, Math.min(WORLD.length - 1, state.area + 1));
+        reward(45 + state.area * 10);
+      }
+      combat = null;
+      save();
+      page = "aftermath";
+      render();
       return;
     }
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
-    if (e.key === "Enter") press("enter");
-    else if (e.key === "Backspace") press("back");
-    else if (/^[a-zA-Z]$/.test(e.key)) press(e.key.toLowerCase());
-  });
-  // Block double-tap zoom on iOS
-  document.addEventListener("dblclick", (e) => e.preventDefault());
+    const phase = c.hp <= c.max / 2;
+    let incoming = boss.attack + (phase ? 3 : 0);
+    if (c.turn % 3 === 1) incoming += 8;
+    if (boss.pattern === "copies" && c.turn % 3 === 2 && !c.exposed) incoming += 4;
+    if (boss.pattern === "boiler" && phase && c.turn % 3 === 1) incoming += 3;
+    if (boss.pattern === "garden" && c.turn % 3 === 2) {
+      c.hp = Math.min(c.max, c.hp + 8);
+      log += " Drømmeblomsten heler fjenden 8.";
+    }
+    if (boss.pattern === "keeper" && c.turn % 3 === 2 && !c.exposed) {
+      c.hp = Math.min(c.max, c.hp + 5);
+      log += " Miras lys beskytter hende.";
+    }
+    if (c.weakened) { incoming = Math.max(1, incoming - 5); c.weakened = 0; }
+    if (guard) incoming = Math.ceil(incoming / 2);
+    if (state.equipment === "coat") incoming = Math.max(1, incoming - 3);
+    c.player -= incoming;
+    c.turn++;
+    if (kind !== "glimt" && c.exposed) c.exposed--;
+    c.log = `${log} ${boss.name} rammer Lio for ${incoming}.`;
+    if (c.player <= 0) {
+      combat = null;
+      page = "defeat";
+      render();
+    } else render();
+  }
 
-  applyTheme();
-  buildKeys();
-  const saved = LS.get("wordle.game", null);
-  if (saved && saved.answer && saved.status === "playing") { g = saved; buildBoard(); }
-  else if (saved && saved.answer && saved.status !== "playing") { g = saved; buildBoard(); schedulePresentation(showResult, 300); }
-  else { newGame(); showHelp(); }
+  function endings() {
+    screen.innerHTML = `<section class="screen"><div class="hero deep"><span class="eyebrow">DET SIDSTE VALG</span><h2>Hvad skal fyrene blive?</h2><p>Mira og Glimt venter ved hjertet. Dine valg ændrer øernes fremtid.</p></div>
+      <div class="stack">${button("Genstart fyrene", "ending:restart", "Red øerne med den gamle pris")}
+      ${button("Ødelæg fyrene", "ending:destroy", "Giv minderne tilbage og forandr verden")}
+      ${pactReady() ? button("Forny pagten", "ending:pact", "Foren øboerne og Dybet", "primary")
+      : `<button class="button" disabled>🔒 Forny pagten<small>Kræver 8 sidehistorier, 5 tillidsfulde valg og 4 skjulte minder. Du kan rejse tilbage.</small></button>`}
+      ${button("Rejs tilbage", "travel")}</div></section>`;
+  }
+  function ending() {
+    const texts = {
+      restart: "Lio sætter glasset på plads. Fyrene tændes, og øerne overlever natten. Men i morgen vil nogen glemme et ansigt, de elsker.\n\nGlimt bliver hos Lio. Sammen lover de at lede efter en bedre vej, selv om havet igen er stille.",
+      destroy: "Lio knuser mekanismen. Minderne stiger op af havet, og ekkovæsner går i land uden at skjule sig. Øerne bliver aldrig de samme; frygt og glæde må finde plads side om side.\n\nMira hjælper med at genopbygge havnen. Glimt og Lio tegner et kort over den forandrede verden.",
+      pact: "Lio samler øboernes frivillige løfter og de tabte minder. Glimt bærer deres stemmer ned til Dybet. Fyrene holder ikke længere minder fanget: deres lys viser vejen mellem to verdener.\n\nAlba vender ikke tilbage, som hun var. Men hendes latter findes i Glimt, og Lio er ikke alene. På øerne begynder en ny historie, som ingen behøver glemme."
+    };
+    screen.innerHTML = `<section class="screen"><div class="hero deep"><span class="eyebrow">AFSLUTNING</span><h2>${state.ending === "pact" ? "En ny pagt" : state.ending === "destroy" ? "Et åbent hav" : "Lyset vender tilbage"}</h2></div>
+      <div class="card"><p class="ending">${texts[state.ending]}</p><hr class="divider"><h3>SKYGGEFYRET: EKKOER FRA DYBET</h3><p>En fortælling fra Natteskærene<br>Tak, fordi du spillede.</p>
+      <div class="stack">${button("Fortsæt udforskningen", "map", "Du kan vende tilbage og vælge igen", "primary")}</div></div></section>`;
+  }
+
+  function render() {
+    renderStatus();
+    if (page === "title") return title();
+    if (page === "map") return map();
+    if (page === "travel") return travel();
+    if (page === "menu") return menu();
+    if (page === "combat") return battle();
+    if (page === "arrival") return showText(area().name, area().arrival, "map", "Udforsk området");
+    if (page === "clue") return showText(area().clueTitle, area().clue, "map", "Fortsæt udforskningen");
+    if (page === "fragment") return showText("Et skjult minde", area().fragment, "map", "Tag mindet med");
+    if (page === "aftermath") return showText("Lyset vender tilbage", area().after, state.area === 4 ? "endings" : "map", "Fortsæt");
+    if (page === "defeat") return showText("Ikke alene", "Lio falder tilbage, men Glimt finder en sikker vej ud. I kan prøve igen med fuldt helbred, ændre udstyr eller udforske andre historier først.", "map", "Vend tilbage");
+    if (page === "endings") return endings();
+    if (page === "ending") return ending();
+    if (page.startsWith("quest:")) return questPage(Number(page.split(":")[1]));
+  }
+  function action(value) {
+    const [cmd, arg, arg2] = value.split(":");
+    if (cmd === "new") {
+      if (state && !confirm("Begynde forfra? Din nuværende gemning overskrives.")) return;
+      state = fresh(); page = "arrival"; save();
+    } else if (cmd === "continue") page = "map";
+    else if (!state) return;
+    else if (cmd === "map" || cmd === "travel" || cmd === "endings") page = cmd;
+    else if (cmd === "menu") { if (page === "combat") { toast("Afslut kampen før du åbner menuen."); return; } returnPage = page; page = "menu"; }
+    else if (cmd === "back") page = returnPage === "menu" ? "map" : returnPage;
+    else if (cmd === "clue") { if (!has(state.clues, area().id)) { state.clues.push(area().id); reward(15); save(); } page = "clue"; }
+    else if (cmd === "compass") {
+      if (!has(state.clues, area().id)) { toast("Undersøg først områdets spor."); return; }
+      if (!has(state.fragments, area().id)) { state.fragments.push(area().id); reward(15); save(); }
+      page = "fragment";
+    } else if (cmd === "quest") page = value;
+    else if (cmd === "choose") {
+      const quest = area().quests[Number(arg)], choice = Number(arg2);
+      if (!quest || !quest.choices[choice] || Object.hasOwn(state.quests, quest.id)) return;
+      state.quests[quest.id] = choice; reward(20); save(); page = `quest:${arg}`;
+    } else if (cmd === "go") {
+      const destination = Number(arg);
+      if (!Number.isInteger(destination) || destination < 0 || destination > state.unlocked) return;
+      const firstVisit = destination > state.area && !has(state.clues, WORLD[destination].id);
+      state.area = destination; page = firstVisit ? "arrival" : "map"; save();
+    } else if (cmd === "fight") return startCombat();
+    else if (cmd === "attack") return attack(arg);
+    else if (cmd === "learn") {
+      if (!skills[arg] || has(state.skills, arg)) return;
+      if (!state.points) { toast("Du mangler et evnepoint."); return; }
+      state.points--; state.skills.push(arg); save(); toast("Evnen er lært.");
+    } else if (cmd === "equip") {
+      if (!Object.hasOwn(equipment, arg)) return;
+      state.equipment = arg; save(); toast("Udstyr valgt.");
+    } else if (cmd === "save") { if (save()) toast("Eventyret er gemt."); }
+    else if (cmd === "haptics") { state.settings.haptics = !state.settings.haptics; save(); }
+    else if (cmd === "ending") {
+      if (!has(state.bosses, "deep") || !["restart", "destroy", "pact"].includes(arg) || (arg === "pact" && !pactReady())) return;
+      state.ending = arg; page = "ending"; save();
+    }
+    render();
+    window.scrollTo(0, 0);
+  }
+  screen.addEventListener("click", (event) => {
+    const target = event.target.closest("button[data-action]");
+    if (!target || target.disabled) return;
+    if (state?.settings.haptics && navigator.vibrate) navigator.vibrate(8);
+    action(target.dataset.action);
+  });
+  $("#menu-button").addEventListener("click", () => { if (state && page !== "title") action("menu"); });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) save();
+    lastTick = Date.now();
+  });
+  window.addEventListener("pagehide", save);
+  setInterval(() => { if (state && !document.hidden) save(); }, 30000);
+  state = load();
+  render();
 })();
