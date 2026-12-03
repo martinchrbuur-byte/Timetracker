@@ -10,6 +10,7 @@
   let returnPage = "map";
   let noticeTimer;
   let lastTick = Date.now();
+  let wasVisible = !document.hidden;
 
   const fresh = () => ({
     version: 1, area: 0, unlocked: 0, clues: [], bosses: [], fragments: [], quests: {},
@@ -76,7 +77,7 @@
 
   function tick() {
     const now = Date.now();
-    if (state && page !== "title" && !document.hidden) {
+    if (state && page !== "title" && wasVisible) {
       state.seconds += Math.max(0, Math.min(60, Math.floor((now - lastTick) / 1000)));
     }
     lastTick = now;
@@ -191,6 +192,7 @@
     combat = { hp: boss.hp, max: boss.hp, player: maxHealth(), energy: 3, turn: 0, exposed: 0, weakened: 0, log: boss.description };
     page = "combat";
     render();
+    window.scrollTo(0, 0);
   }
   function intent() {
     const c = combat, boss = area().boss;
@@ -208,7 +210,7 @@
       <strong>Lio · ${Math.max(0, c.player)}/${maxHealth()}</strong><div class="bar"><i style="width:${Math.max(0, c.player / maxHealth() * 100)}%"></i></div>
       <div class="compact">Gnister: ${c.energy}/5 · ${c.exposed ? "Svaghed afsløret" : "Svaghed skjult"}${c.weakened ? " · Fjenden er svækket" : ""}</div>
       <p class="combat-log" role="status">${c.log}</p>
-      <div class="grid">${button("Angrib", "attack:normal", "Giver 1 gnist")}${button("Forsvar", "attack:guard", "Halv skade, 1 gnist")}${button("Glimt", "attack:glimt", "Afslører svagheden")}${skillButtons}</div>
+      <div class="grid">${button("Angrib", "attack:normal", "Giver 1 gnist")}${button("Forsvar", "attack:guard", "Halv skade, 1 gnist, +18 helbred")}${button("Glimt", "attack:glimt", "Afslører svagheden")}${skillButtons}</div>
       <p class="compact">Hold øje med fjendens hensigt. Glimt afslører svagheden, og det rigtige element gør ekstra skade. Gnister gendannes ved angreb og forsvar.</p></div></section>`;
   }
   function attack(kind) {
@@ -222,8 +224,8 @@
       log = `Lio angriber for ${damage}.`;
     } else if (kind === "guard") {
       guard = true; c.energy = Math.min(5, c.energy + 1);
-      c.player = Math.min(maxHealth(), c.player + 10);
-      log = "Lio parerer og genvinder op til 10 helbred.";
+      c.player = Math.min(maxHealth(), c.player + 18);
+      log = "Lio parerer og genvinder op til 18 helbred.";
     } else if (kind === "glimt") {
       c.exposed = state.equipment === "compass" ? 3 : 2;
       log = `Glimt afslører svagheden: ${skills[boss.weak].name.split(" · ")[1]}!`;
@@ -248,6 +250,7 @@
       save();
       page = "aftermath";
       render();
+      window.scrollTo(0, 0);
       return;
     }
     const phase = c.hp <= c.max / 2;
@@ -274,6 +277,7 @@
       combat = null;
       page = "defeat";
       render();
+      window.scrollTo(0, 0);
     } else render();
   }
 
@@ -314,6 +318,7 @@
   }
   function action(value) {
     const [cmd, arg, arg2] = value.split(":");
+    const previousPage = page;
     if (cmd === "new") {
       if (state && !confirm("Begynde forfra? Din nuværende gemning overskrives.")) return;
       state = fresh(); page = "arrival"; save();
@@ -353,7 +358,7 @@
       state.ending = arg; page = "ending"; save();
     }
     render();
-    window.scrollTo(0, 0);
+    if (page !== previousPage) window.scrollTo(0, 0);
   }
   screen.addEventListener("click", (event) => {
     const target = event.target.closest("button[data-action]");
@@ -363,7 +368,8 @@
   });
   $("#menu-button").addEventListener("click", () => { if (state && page !== "title") action("menu"); });
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) save();
+    if (document.hidden) save(); else tick();
+    wasVisible = !document.hidden;
     lastTick = Date.now();
   });
   window.addEventListener("pagehide", save);
